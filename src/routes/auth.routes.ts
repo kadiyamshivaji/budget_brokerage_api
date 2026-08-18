@@ -1,19 +1,18 @@
 import { Router } from 'express';
 import { register, login, refresh, getMe } from '../controllers/auth.controller';
-import { validate } from '../middleware/validate';
 import { authenticate } from '../middleware/auth';
-import { registerSchema, loginSchema, refreshTokenSchema } from '../schemas/auth.schema';
+import { registrationUpload } from '../middleware/upload';
 
 const router = Router();
 
-// POST /api/auth/register — Public
-router.post('/register', validate(registerSchema), register);
+// POST /api/auth/register — Public (Supports Multipart FormData and JSON)
+router.post('/register', registrationUpload, register);
 
 // POST /api/auth/login — Public
-router.post('/login', validate(loginSchema), login);
+router.post('/login', login);
 
 // POST /api/auth/refresh — Public
-router.post('/refresh', validate(refreshTokenSchema), refresh);
+router.post('/refresh', refresh);
 
 // GET /api/auth/me — Authenticated
 router.get('/me', authenticate, getMe);

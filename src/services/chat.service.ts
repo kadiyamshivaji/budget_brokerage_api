@@ -1,21 +1,23 @@
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../data/store';
+import { query } from '../config/db';
+import { mapBidRow, mapRequestRow } from '../data/store';
 import { ChatMessage } from '../types/marketplace.types';
 
 /**
- * Get all chat messages for a specific bid.
+ * Get all chat messages for a specific bid from PostgreSQL.
  */
-export function getChatMessages(bidId: string, userId: string): ChatMessage[] {
-  const bid = db.bids.find((b) => b.id === bidId);
-  if (!bid) {
+export async function getChatMessages(bidId: string, userId: string): Promise<ChatMessage[]> {
+  const bidRes = await query('SELECT * FROM bids WHERE id = $1', [bidId]);
+  if (bidRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Bid not found' };
   }
+  const bid = mapBidRow(bidRes.rows[0]);
 
-  // Verify user is a participant (bidder or requestor of the parent request)
-  const request = db.requests.find((r) => r.id === bid.requestId);
-  if (!request) {
+  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [bid.requestId]);
+  if (reqRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Associated request not found' };
   }
+  const request = mapRequestRow(reqRes.rows[0]);
 
   if (bid.bidderId !== userId && request.requestorId !== userId) {
     throw { statusCode: 403, message: 'You are not a participant in this conversation' };
@@ -25,20 +27,21 @@ export function getChatMessages(bidId: string, userId: string): ChatMessage[] {
 }
 
 /**
- * Send a chat message in a bid conversation.
+ * Send a chat message in a bid conversation in PostgreSQL.
  */
-export function sendChatMessage(bidId: string, senderId: string, text: string): ChatMessage {
-  const bid = db.bids.find((b) => b.id === bidId);
-  if (!bid) {
+export async function sendChatMessage(bidId: string, senderId: string, text: string): Promise<ChatMessage> {
+  const bidRes = await query('SELECT * FROM bids WHERE id = $1', [bidId]);
+  if (bidRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Bid not found' };
   }
+  const bid = mapBidRow(bidRes.rows[0]);
 
-  const request = db.requests.find((r) => r.id === bid.requestId);
-  if (!request) {
+  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [bid.requestId]);
+  if (reqRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Associated request not found' };
   }
+  const request = mapRequestRow(reqRes.rows[0]);
 
-  // Determine sender role and validate participation
   let senderRole: 'requestor' | 'bidder';
   let senderName: string;
 
@@ -61,7 +64,9 @@ export function sendChatMessage(bidId: string, senderId: string, text: string): 
     timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }),
   };
 
-  bid.chatMessages.push(message);
+  const updatedMessages = [...bid.chatMessages, message];
+
+  await query('UPDATE bids SET chat_messages = $1 WHERE id = $2', [JSON.stringify(updatedMessages), bidId]);
 
   return message;
 }

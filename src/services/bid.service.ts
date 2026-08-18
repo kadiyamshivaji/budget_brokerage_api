@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../data/store';
+import { query } from '../config/db';
+import { mapBidRow, mapRequestRow, USER_SELECT_SQL, mapUserWithBidderRow, mapNotificationRow } from '../data/store';
 import { Bid, AppNotification } from '../types/marketplace.types';
 
 interface SubmitBidInput {
@@ -10,50 +11,57 @@ interface SubmitBidInput {
 }
 
 /**
- * List bids with optional filters.
+ * List bids with optional filters from PostgreSQL.
  */
-export function listBids(filters?: { requestId?: string; bidderId?: string }) {
-  let bids = db.bids;
+export async function listBids(filters?: { requestId?: string; bidderId?: string }) {
+  let sql = 'SELECT * FROM bids WHERE 1=1';
+  const params: any[] = [];
 
   if (filters?.requestId) {
-    bids = bids.filter((b) => b.requestId === filters.requestId);
+    params.push(filters.requestId);
+    sql += ` AND request_id = $${params.length}`;
   }
   if (filters?.bidderId) {
-    bids = bids.filter((b) => b.bidderId === filters.bidderId);
+    params.push(filters.bidderId);
+    sql += ` AND bidder_id = $${params.length}`;
   }
 
-  return bids;
+  sql += ' ORDER BY created_at DESC';
+
+  const res = await query(sql, params);
+  return res.rows.map(mapBidRow);
 }
 
 /**
- * Get a single bid by ID with chat messages.
+ * Get a single bid by ID with chat messages from PostgreSQL.
  */
-export function getBidById(bidId: string) {
-  const bid = db.bids.find((b) => b.id === bidId);
-  if (!bid) {
+export async function getBidById(bidId: string) {
+  const res = await query('SELECT * FROM bids WHERE id = $1', [bidId]);
+  if (res.rows.length === 0) {
     throw { statusCode: 404, message: 'Bid not found' };
   }
-  return bid;
+  return mapBidRow(res.rows[0]);
 }
 
 /**
- * Submit a new bid on a job request.
- * Only approved bidders whose category matches can bid.
+ * Submit a new bid on a job request into PostgreSQL.
  */
-export function submitBid(bidderId: string, input: SubmitBidInput): Bid {
-  const bidder = db.users.find((u) => u.id === bidderId);
-  if (!bidder) {
+export async function submitBid(bidderId: string, input: SubmitBidInput): Promise<Bid> {
+  const userRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [bidderId]);
+  if (userRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Bidder not found' };
   }
+  const bidder = mapUserWithBidderRow(userRes.rows[0]);
 
   if (bidder.status !== 'approved') {
     throw { statusCode: 403, message: 'Only approved bidders can submit bids' };
   }
 
-  const request = db.requests.find((r) => r.id === input.requestId);
-  if (!request) {
+  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [input.requestId]);
+  if (reqRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Job request not found' };
   }
+  const request = mapRequestRow(reqRes.rows[0]);
 
   if (request.status !== 'open') {
     throw { statusCode: 400, message: 'This request is no longer accepting bids' };
@@ -61,69 +69,80 @@ export function submitBid(bidderId: string, input: SubmitBidInput): Bid {
 
   // Check category match
   if (bidder.bidderProfile?.category?.toLowerCase() !== request.category.toLowerCase()) {
-    throw { statusCode: 400, message: `Your category (${bidder.bidderProfile?.category}) does not match the request category (${request.category})` };
+    throw {
+      statusCode: 400,
+      message: `Your category (${bidder.bidderProfile?.category}) does not match the request category (${request.category})`,
+    };
   }
 
   // Check if bidder already placed a bid on this request
-  const existingBid = db.bids.find((b) => b.requestId === input.requestId && b.bidderId === bidderId);
-  if (existingBid) {
+  const existingBidRes = await query('SELECT id FROM bids WHERE request_id = $1 AND bidder_id = $2', [input.requestId, bidderId]);
+  if (existingBidRes.rows.length > 0) {
     throw { statusCode: 409, message: 'You have already submitted a bid for this request' };
   }
 
-  const newBid: Bid = {
-    id: `bid-${uuidv4().slice(0, 8)}`,
-    requestId: input.requestId,
-    bidderId,
-    bidderName: `${bidder.firstName} ${bidder.lastName}`,
-    bidderPhone: bidder.phoneNumber,
-    category: bidder.bidderProfile?.category || request.category,
-    quoteAmount: input.quoteAmount,
-    estimatedTime: input.estimatedTime,
-    proposalMessage: input.proposalMessage,
-    status: 'submitted',
-    chatMessages: [],
-    createdAt: new Date().toISOString(),
-  };
+  const bidId = `bid-${uuidv4().slice(0, 8)}`;
+  const createdAt = new Date().toISOString();
 
-  db.bids.unshift(newBid);
+  const insertBidRes = await query(
+    `INSERT INTO bids (id, request_id, bidder_id, bidder_name, bidder_phone, category, quote_amount, estimated_time, proposal_message, status, chat_messages, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     RETURNING *`,
+    [
+      bidId,
+      input.requestId,
+      bidderId,
+      `${bidder.firstName} ${bidder.lastName}`,
+      bidder.phoneNumber,
+      bidder.bidderProfile?.category || request.category,
+      input.quoteAmount,
+      input.estimatedTime,
+      input.proposalMessage,
+      'submitted',
+      '[]',
+      createdAt,
+    ]
+  );
 
-  // Notify the requestor about the new bid
-  const notification: AppNotification = {
-    id: `notif-${Date.now()}`,
-    userId: request.requestorId,
-    title: '📩 New Bid Received!',
-    message: `${newBid.bidderName} submitted a bid of ₹${newBid.quoteAmount} for "${request.title}".`,
-    type: 'new_bid',
-    read: false,
-    relatedRequestId: request.id,
-    relatedBidId: newBid.id,
-    createdAt: new Date().toISOString(),
-  };
-  db.notifications.unshift(notification);
+  const newBid = mapBidRow(insertBidRes.rows[0]);
+
+  // Notify requestor
+  const notifId = `notif-${Date.now()}`;
+  await query(
+    `INSERT INTO notifications (id, user_id, title, message, type, read, related_request_id, related_bid_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [
+      notifId,
+      request.requestorId,
+      '📩 New Bid Received!',
+      `${newBid.bidderName} submitted a bid of ₹${newBid.quoteAmount} for "${request.title}".`,
+      'new_bid',
+      false,
+      request.id,
+      newBid.id,
+      createdAt,
+    ]
+  );
 
   return newBid;
 }
 
 /**
- * Award a bid as the winner.
- * Replicates the frontend's acceptBidAndNotify logic:
- * 1. Set winning bid → status: 'won'
- * 2. Set all other bids for same request → status: 'rejected'
- * 3. Update request → status: 'awarded', selectedBidId, winningBidderName
- * 4. Create notification → "🎉 You have won a bid!" for the winner
+ * Award a bid in PostgreSQL.
  */
-export function awardBid(bidId: string, requestorId: string) {
-  const bid = db.bids.find((b) => b.id === bidId);
-  if (!bid) {
+export async function awardBid(bidId: string, requestorId: string) {
+  const bidRes = await query('SELECT * FROM bids WHERE id = $1', [bidId]);
+  if (bidRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Bid not found' };
   }
+  const bid = mapBidRow(bidRes.rows[0]);
 
-  const request = db.requests.find((r) => r.id === bid.requestId);
-  if (!request) {
+  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [bid.requestId]);
+  if (reqRes.rows.length === 0) {
     throw { statusCode: 404, message: 'Associated request not found' };
   }
+  const request = mapRequestRow(reqRes.rows[0]);
 
-  // Verify the caller owns the request
   if (request.requestorId !== requestorId) {
     throw { statusCode: 403, message: 'Only the request owner can award bids' };
   }
@@ -133,37 +152,41 @@ export function awardBid(bidId: string, requestorId: string) {
   }
 
   // 1. Set winning bid status to 'won'
-  bid.status = 'won';
+  await query("UPDATE bids SET status = 'won' WHERE id = $1", [bidId]);
 
   // 2. Reject all other bids for the same request
-  db.bids.forEach((b) => {
-    if (b.requestId === bid.requestId && b.id !== bidId) {
-      b.status = 'rejected';
-    }
-  });
+  await query("UPDATE bids SET status = 'rejected' WHERE request_id = $1 AND id != $2", [bid.requestId, bidId]);
 
   // 3. Update request status
-  request.status = 'awarded';
-  request.selectedBidId = bidId;
-  request.winningBidderName = bid.bidderName;
+  const updatedReqRes = await query(
+    "UPDATE requests SET status = 'awarded', selected_bid_id = $1, winning_bidder_name = $2 WHERE id = $3 RETURNING *",
+    [bidId, bid.bidderName, bid.requestId]
+  );
 
   // 4. Create winner notification
-  const notification: AppNotification = {
-    id: `notif-${Date.now()}`,
-    userId: bid.bidderId,
-    title: '🎉 You have won a bid!',
-    message: `Congratulations ${bid.bidderName}! Requestor ${request.requestorName} selected your bid of ₹${bid.quoteAmount} for "${request.title}".`,
-    type: 'bid_won',
-    read: false,
-    relatedRequestId: request.id,
-    relatedBidId: bidId,
-    createdAt: new Date().toISOString(),
-  };
-  db.notifications.unshift(notification);
+  const notifId = `notif-${Date.now()}`;
+  const createdAt = new Date().toISOString();
+
+  const notifRes = await query(
+    `INSERT INTO notifications (id, user_id, title, message, type, read, related_request_id, related_bid_id, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     RETURNING *`,
+    [
+      notifId,
+      bid.bidderId,
+      '🎉 You have won a bid!',
+      `Congratulations ${bid.bidderName}! Requestor ${request.requestorName} selected your bid of ₹${bid.quoteAmount} for "${request.title}".`,
+      'bid_won',
+      false,
+      request.id,
+      bidId,
+      createdAt,
+    ]
+  );
 
   return {
-    request,
-    winningBid: bid,
-    notification,
+    request: mapRequestRow(updatedReqRes.rows[0]),
+    winningBid: { ...bid, status: 'won' as const },
+    notification: mapNotificationRow(notifRes.rows[0]),
   };
 }

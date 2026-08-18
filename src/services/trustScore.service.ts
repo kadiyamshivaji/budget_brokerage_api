@@ -134,7 +134,9 @@ export function buildTrustCardFromInput(
   input: CalculationInput,
   overrideMemberSince?: string,
   avatarUrl?: string,
-  bio?: string
+  bio?: string,
+  workPhotosUrl?: string[],
+  workVideoUrl?: string
 ): TrustCardData {
   const scoreBreakdown = calculateTrustScore(input);
   const totalScore = scoreBreakdown.totalScore;
@@ -171,5 +173,7 @@ export function buildTrustCardFromInput(
     memberSince: overrideMemberSince || new Date().toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }),
     avatarUrl,
     bio,
+    workPhotosUrl,
+    workVideoUrl,
   };
 }

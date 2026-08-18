@@ -3,6 +3,7 @@ import cors from 'cors';
 import path from 'path';
 import { env } from './config/env';
 import { errorHandler } from './middleware/errorHandler';
+import { initDatabase } from './data/store';
 
 // Route imports
 import authRoutes from './routes/auth.routes';
@@ -19,8 +20,10 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Serve uploaded files as static assets
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+// Serve uploaded files as static assets from public/uploads directory
+const uploadsDir = path.join(__dirname, '..', 'public', 'uploads');
+app.use('/uploads', express.static(uploadsDir));
+app.use('/public/uploads', express.static(uploadsDir));
 
 // ─── Health Check ───
 app.get('/api/health', (_req, res) => {
@@ -52,42 +55,47 @@ app.use((_req, res) => {
 app.use(errorHandler);
 
 // ─── Start Server ───
-app.listen(env.PORT, () => {
-  console.log('');
-  console.log('╔══════════════════════════════════════════════╗');
-  console.log('║         🚀 SaveBid API Server               ║');
-  console.log('╠══════════════════════════════════════════════╣');
-  console.log(`║  Port:    ${env.PORT}                             ║`);
-  console.log(`║  URL:     http://localhost:${env.PORT}              ║`);
-  console.log('║  Store:   In-Memory (resets on restart)      ║');
-  console.log('╠══════════════════════════════════════════════╣');
-  console.log('║  Routes:                                    ║');
-  console.log('║    POST   /api/auth/register                ║');
-  console.log('║    POST   /api/auth/login                   ║');
-  console.log('║    POST   /api/auth/refresh                 ║');
-  console.log('║    GET    /api/auth/me                      ║');
-  console.log('║    GET    /api/users                        ║');
-  console.log('║    GET    /api/users/:id                    ║');
-  console.log('║    PATCH  /api/users/:id/status             ║');
-  console.log('║    GET    /api/requests                     ║');
-  console.log('║    GET    /api/requests/:id                 ║');
-  console.log('║    POST   /api/requests                     ║');
-  console.log('║    PATCH  /api/requests/:id                 ║');
-  console.log('║    GET    /api/bids                         ║');
-  console.log('║    GET    /api/bids/:id                     ║');
-  console.log('║    POST   /api/bids                         ║');
-  console.log('║    POST   /api/bids/:id/award               ║');
-  console.log('║    GET    /api/chats/bid/:bidId             ║');
-  console.log('║    POST   /api/chats/bid/:bidId             ║');
-  console.log('║    GET    /api/notifications                ║');
-  console.log('║    PATCH  /api/notifications/:id/read       ║');
-  console.log('╚══════════════════════════════════════════════╝');
-  console.log('');
-  console.log('📦 Seed data loaded: 5 users, 2 requests, 1 bid');
-  console.log('👤 Admin login: admin / admin');
-  console.log('👷 Bidder login: ramesh / password123');
-  console.log('🏠 Requestor login: pooja / password123');
-  console.log('');
-});
+async function startServer() {
+  await initDatabase();
+
+  app.listen(env.PORT, () => {
+    console.log('');
+    console.log('╔══════════════════════════════════════════════╗');
+    console.log('║         🚀 SaveBid API Server               ║');
+    console.log('╠══════════════════════════════════════════════╣');
+    console.log(`║  Port:    ${env.PORT}                             ║`);
+    console.log(`║  URL:     http://localhost:${env.PORT}              ║`);
+    console.log('║  Store:   PostgreSQL Database                ║');
+    console.log('╠══════════════════════════════════════════════╣');
+    console.log('║  Routes:                                    ║');
+    console.log('║    POST   /api/auth/register                ║');
+    console.log('║    POST   /api/auth/login                   ║');
+    console.log('║    POST   /api/auth/refresh                 ║');
+    console.log('║    GET    /api/auth/me                      ║');
+    console.log('║    GET    /api/users                        ║');
+    console.log('║    GET    /api/users/:id                    ║');
+    console.log('║    PATCH  /api/users/:id/status             ║');
+    console.log('║    GET    /api/requests                     ║');
+    console.log('║    GET    /api/requests/:id                 ║');
+    console.log('║    POST   /api/requests                     ║');
+    console.log('║    PATCH  /api/requests/:id                 ║');
+    console.log('║    GET    /api/bids                         ║');
+    console.log('║    GET    /api/bids/:id                     ║');
+    console.log('║    POST   /api/bids                         ║');
+    console.log('║    POST   /api/bids/:id/award               ║');
+    console.log('║    GET    /api/chats/bid/:bidId             ║');
+    console.log('║    POST   /api/chats/bid/:bidId             ║');
+    console.log('║    GET    /api/notifications                ║');
+    console.log('║    PATCH  /api/notifications/:id/read       ║');
+    console.log('╚══════════════════════════════════════════════╝');
+    console.log('');
+    console.log('👤 Admin login: admin / admin');
+    console.log('👷 Bidder login: ramesh / password123');
+    console.log('🏠 Requestor login: pooja / password123');
+    console.log('');
+  });
+}
+
+startServer();
 
 export default app;

@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { db } from '../data/store';
+import { query } from '../config/db';
+import { USER_SELECT_SQL, mapUserWithBidderRow } from '../data/store';
 import { UserRecord, BidderProfile } from '../types/user.types';
 import { signAccessToken, signRefreshToken, verifyRefreshToken, JwtPayload } from '../utils/jwt';
 import { buildTrustCardFromInput } from './trustScore.service';
@@ -12,58 +13,118 @@ interface RegisterInput {
   lastName: string;
   phoneNumber: string;
   email?: string;
-  isRequestor: boolean;
-  isBidder: boolean;
+  isRequestor?: boolean;
+  isBidder?: boolean;
+  roles?: {
+    isRequestor?: boolean;
+    isBidder?: boolean;
+    isAdmin?: boolean;
+  };
+  category?: string;
   bidderProfile?: {
-    category: string;
+    category?: string;
     aadhaarNumber?: string;
     drivingLicenseNumber?: string;
     photoUrl?: string;
     aadhaarCardUrl?: string;
     selfieUrl?: string;
-    address?: { street: string; city: string; state: string; pincode: string };
+    drivingLicenseUrl?: string;
+    address?: { street?: string; city?: string; state?: string; pincode?: string };
     experienceYears?: number;
     experienceDetails?: string;
     bio?: string;
     workPhotosUrl?: string[];
     workVideoUrl?: string;
-    clientReference?: { name: string; phone: string; note: string };
+    clientReference?: { name?: string; phone?: string; note?: string };
   };
 }
 
 /**
- * Register a new user. Bidders get a trust card computed on registration.
+ * Register a new user in PostgreSQL (users table and bidder_users table).
  */
-export function registerUser(input: RegisterInput) {
+export async function registerUser(input: RegisterInput) {
   // Check if username already exists
-  const existing = db.users.find((u) => u.username === input.username);
-  if (existing) {
+  const existingRes = await query('SELECT id FROM users WHERE username = $1 and phone_number=$2', [input.username, input.phoneNumber]);
+  if (existingRes.rows.length > 0) {
     throw { statusCode: 409, message: 'Username already exists' };
   }
 
   const hashedPassword = bcrypt.hashSync(input.password, 10);
   const userId = `user-${uuidv4().slice(0, 8)}`;
+  const createdAt = new Date().toISOString();
 
-  let bidderProfile: BidderProfile | undefined;
+  // Determine if user is a bidder or requestor (supports input.roles, top-level flags, or bidderProfile/category)
+  const isBidder = Boolean(
+    input.roles?.isBidder || input.isBidder || input.bidderProfile || input.category
+  );
+  const isRequestor = Boolean(
+    input.roles?.isRequestor !== undefined
+      ? input.roles.isRequestor
+      : input.isRequestor !== undefined
+      ? input.isRequestor
+      : !isBidder
+  );
 
-  if (input.isBidder && input.bidderProfile) {
-    const bp = input.bidderProfile;
+  // 1. Insert into users table
+  await query(
+    `INSERT INTO users (id, username, password, first_name, last_name, phone_number, email, status, is_requestor, is_bidder, is_admin, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      userId,
+      input.username,
+      hashedPassword,
+      input.firstName,
+      input.lastName,
+      input.phoneNumber,
+      input.email || null,
+      'pending',
+      isRequestor,
+      isBidder,
+      false,
+      createdAt,
+    ]
+  );
+
+  // 2. If user is a bidder, insert profile into bidder_users table
+  if (isBidder) {
+    const bp = input.bidderProfile || {};
+    const category = bp.category || input.category || 'General';
+
+    const photoUrl = bp.photoUrl || (input as any).photoUrl || null;
+    const address = bp.address || (input as any).address || {};
+    const addressStreet = address.street || (input as any).addressStreet || null;
+    const addressCity = address.city || (input as any).addressCity || null;
+    const addressState = address.state || (input as any).addressState || null;
+    const addressPincode = address.pincode || (input as any).addressPincode || null;
+
+    const experienceYears = bp.experienceYears !== undefined ? bp.experienceYears : ((input as any).experienceYears || null);
+    const experienceDetails = bp.experienceDetails || (input as any).experienceDetails || null;
+    const bio = bp.bio || (input as any).bio || null;
+    const aadhaarNumber = bp.aadhaarNumber || (input as any).aadhaarNumber || null;
+    const drivingLicenseNumber = bp.drivingLicenseNumber || (input as any).drivingLicenseNumber || null;
+    const aadhaarCardUrl = bp.aadhaarCardUrl || (input as any).aadhaarCardUrl || null;
+    const selfieUrl = bp.selfieUrl || (input as any).selfieUrl || null;
+    const drivingLicenseUrl = bp.drivingLicenseUrl || (input as any).drivingLicenseUrl || (bp as any).drivingLicenseUrl || null;
+    const workPhotosUrl = bp.workPhotosUrl || (input as any).workPhotosUrl || [];
+    const workVideoUrl = bp.workVideoUrl || (input as any).workVideoUrl || null;
+    const clientReference = bp.clientReference || (input as any).clientReference || null;
+
     const trustCard = buildTrustCardFromInput(
       `${input.firstName} ${input.lastName}`,
-      bp.category,
+      category,
       {
         mobileVerified: true,
         emailVerified: !!input.email,
         aadhaarVerified: false,
         selfieVerified: false,
-        hasPhoto: !!bp.photoUrl,
-        hasAddress: !!bp.address,
-        hasExperience: !!bp.experienceYears,
+        hasPhoto: !!photoUrl,
+        hasAddress: !!(addressStreet || addressCity || addressPincode),
+        hasExperience: !!experienceYears,
         hasCategory: true,
-        hasBio: !!bp.bio,
-        hasWorkPhotos: !!(bp.workPhotosUrl && bp.workPhotosUrl.length > 0),
-        hasWorkVideos: !!bp.workVideoUrl,
-        hasClientReferences: !!bp.clientReference,
+        hasBio: !!bio,
+        hasWorkPhotos: !!(workPhotosUrl && workPhotosUrl.length > 0),
+        hasWorkVideos: !!workVideoUrl,
+        hasClientReferences: !!clientReference,
         jobsCompletedCount: 0,
         jobCompletionRate: 100,
         onTimeArrivalRate: 100,
@@ -73,31 +134,43 @@ export function registerUser(input: RegisterInput) {
       }
     );
 
-    bidderProfile = {
-      ...bp,
-      trustCard,
-    };
+    try {
+      await query(
+        `INSERT INTO bidder_users (
+          user_id, category, aadhaar_number, driving_license_number, photo_url, aadhaar_card_url, selfie_url, driving_license_url,
+          address_street, address_city, address_state, address_pincode,
+          experience_years, experience_details, bio, work_photos_url, work_video_url, trust_card
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+        [
+          userId,
+          category,
+          aadhaarNumber,
+          drivingLicenseNumber,
+          photoUrl,
+          aadhaarCardUrl,
+          selfieUrl,
+          drivingLicenseUrl,
+          addressStreet,
+          addressCity,
+          addressState,
+          addressPincode,
+          experienceYears,
+          experienceDetails,
+          bio,
+          workPhotosUrl,
+          workVideoUrl,
+          JSON.stringify(trustCard),
+        ]
+      );
+    } catch (err: any) {
+      console.error('Error inserting into bidder_users table:', err);
+      throw { statusCode: 500, message: `Failed to save bidder profile: ${err.message}` };
+    }
   }
 
-  const newUser: UserRecord = {
-    id: userId,
-    username: input.username,
-    password: hashedPassword,
-    firstName: input.firstName,
-    lastName: input.lastName,
-    phoneNumber: input.phoneNumber,
-    email: input.email,
-    status: 'pending',
-    roles: {
-      isRequestor: input.isRequestor,
-      isBidder: input.isBidder,
-      isAdmin: false,
-    },
-    bidderProfile,
-    createdAt: new Date().toISOString(),
-  };
-
-  db.users.push(newUser);
+  // Fetch created user with joined bidder_users profile
+  const userRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
+  const newUser = mapUserWithBidderRow(userRes.rows[0]);
 
   // Generate tokens
   const tokenPayload: JwtPayload = {
@@ -122,18 +195,21 @@ export function registerUser(input: RegisterInput) {
 }
 
 /**
- * Login with username and password.
+ * Login with username and password against PostgreSQL users & bidder_users.
  */
-export function loginUser(username: string, password: string) {
-  const user = db.users.find((u) => u.username === username);
-  if (!user) {
+export async function loginUser(username: string, password: string) {
+  const res = await query(`${USER_SELECT_SQL} WHERE u.username = $1`, [username]);
+  if (res.rows.length === 0) {
     throw { statusCode: 401, message: 'Invalid username or password' };
   }
 
-  const isValid = bcrypt.compareSync(password, user.password);
+  const userRow = res.rows[0];
+  const isValid = bcrypt.compareSync(password, userRow.password);
   if (!isValid) {
     throw { statusCode: 401, message: 'Invalid username or password' };
   }
+
+  const user = mapUserWithBidderRow(userRow);
 
   const tokenPayload: JwtPayload = {
     userId: user.id,
@@ -156,23 +232,23 @@ export function loginUser(username: string, password: string) {
 }
 
 /**
- * Refresh access token using a valid refresh token.
+ * Refresh access token using a valid refresh token against PostgreSQL.
  */
-export function refreshAccessToken(refreshToken: string) {
+export async function refreshAccessToken(refreshToken: string) {
   const decoded = verifyRefreshToken(refreshToken);
 
-  // Verify user still exists
-  const user = db.users.find((u) => u.id === decoded.userId);
-  if (!user) {
+  const res = await query('SELECT id, username, is_requestor, is_bidder, is_admin FROM users WHERE id = $1', [decoded.userId]);
+  if (res.rows.length === 0) {
     throw { statusCode: 401, message: 'User no longer exists' };
   }
 
+  const userRow = res.rows[0];
   const tokenPayload: JwtPayload = {
-    userId: user.id,
-    username: user.username,
-    isRequestor: user.roles.isRequestor,
-    isBidder: user.roles.isBidder,
-    isAdmin: user.roles.isAdmin,
+    userId: userRow.id,
+    username: userRow.username,
+    isRequestor: userRow.is_requestor,
+    isBidder: userRow.is_bidder,
+    isAdmin: userRow.is_admin,
   };
 
   const accessToken = signAccessToken(tokenPayload);
@@ -181,14 +257,15 @@ export function refreshAccessToken(refreshToken: string) {
 }
 
 /**
- * Get user profile by ID (strips password).
+ * Get user profile by ID from PostgreSQL (strips password).
  */
-export function getUserProfile(userId: string) {
-  const user = db.users.find((u) => u.id === userId);
-  if (!user) {
+export async function getUserProfile(userId: string) {
+  const res = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
+  if (res.rows.length === 0) {
     throw { statusCode: 404, message: 'User not found' };
   }
 
+  const user = mapUserWithBidderRow(res.rows[0]);
   const { password, ...userWithoutPassword } = user;
   return userWithoutPassword;
 }

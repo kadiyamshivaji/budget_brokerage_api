@@ -1,18 +1,25 @@
 import { z } from 'zod';
 
+const booleanCoerce = z.preprocess((val) => {
+  if (typeof val === 'string') {
+    return val.toLowerCase() === 'true' || val === '1';
+  }
+  return Boolean(val);
+}, z.boolean());
+
 // ─── Bidder Profile Schema (nested in registration) ───
 const bidderProfileSchema = z.object({
-  category: z.string().min(1, 'Category is required'),
+  category: z.string().optional(),
   aadhaarNumber: z.string().optional(),
   drivingLicenseNumber: z.string().optional(),
   photoUrl: z.string().optional(),
   aadhaarCardUrl: z.string().optional(),
   selfieUrl: z.string().optional(),
   address: z.object({
-    street: z.string().min(1),
-    city: z.string().min(1),
-    state: z.string().min(1),
-    pincode: z.string().regex(/^\d{6}$/, 'Must be a 6-digit Indian pincode'),
+    street: z.string().optional(),
+    city: z.string().optional(),
+    state: z.string().optional(),
+    pincode: z.string().optional(),
   }).optional(),
   experienceYears: z.number().int().min(0).optional(),
   experienceDetails: z.string().optional(),
@@ -20,9 +27,9 @@ const bidderProfileSchema = z.object({
   workPhotosUrl: z.array(z.string()).optional(),
   workVideoUrl: z.string().optional(),
   clientReference: z.object({
-    name: z.string().min(1),
-    phone: z.string().min(1),
-    note: z.string().min(1),
+    name: z.string().optional(),
+    phone: z.string().optional(),
+    note: z.string().optional(),
   }).optional(),
 });
 
@@ -33,19 +40,17 @@ export const registerSchema = z.object({
   firstName: z.string().min(1, 'First name is required'),
   lastName: z.string().min(1, 'Last name is required'),
   phoneNumber: z.string().regex(/^[6-9]\d{9}$/, 'Must be a valid 10-digit Indian mobile number'),
-  email: z.string().email('Invalid email format').optional(),
-  isRequestor: z.boolean().default(false),
-  isBidder: z.boolean().default(false),
+  email: z.string().email('Invalid email format').optional().or(z.literal('')),
+  isRequestor: booleanCoerce.default(false),
+  isBidder: booleanCoerce.default(false),
+  roles: z.object({
+    isRequestor: booleanCoerce.optional(),
+    isBidder: booleanCoerce.optional(),
+    isAdmin: booleanCoerce.optional(),
+  }).optional(),
+  category: z.string().optional(),
   bidderProfile: bidderProfileSchema.optional(),
-})
-  // .refine(
-  //   (data) => data.isRequestor || data.isBidder,
-  //   { message: 'User must be either a Requestor or a Bidder (or both)', path: ['isRequestor'] }
-  // )
-  .refine(
-    (data) => !data.isBidder || data.bidderProfile,
-    { message: 'Bidder profile is required when registering as a Bidder', path: ['bidderProfile'] }
-  );
+});
 
 // ─── Login Schema ───
 export const loginSchema = z.object({

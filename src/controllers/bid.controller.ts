@@ -6,10 +6,10 @@ import { sendSuccess, sendCreated, sendError } from '../utils/apiResponse';
  * GET /api/bids
  * Query params: ?requestId=req-1&bidderId=user-101
  */
-export function getBids(req: Request, res: Response): void {
+export async function getBids(req: Request, res: Response): Promise<void> {
   try {
     const { requestId, bidderId } = req.query;
-    const bids = listBids({
+    const bids = await listBids({
       requestId: requestId as string | undefined,
       bidderId: bidderId as string | undefined,
     });
@@ -22,9 +22,9 @@ export function getBids(req: Request, res: Response): void {
 /**
  * GET /api/bids/:id
  */
-export function getBid(req: Request, res: Response): void {
+export async function getBid(req: Request, res: Response): Promise<void> {
   try {
-    const bid = getBidById(req.params.id);
+    const bid = await getBidById(req.params.id);
     sendSuccess(res, bid);
   } catch (error: any) {
     sendError(res, error.message, error.statusCode || 500);
@@ -34,9 +34,9 @@ export function getBid(req: Request, res: Response): void {
 /**
  * POST /api/bids
  */
-export function createBid(req: Request, res: Response): void {
+export async function createBid(req: Request, res: Response): Promise<void> {
   try {
-    const bid = submitBid(req.user!.userId, req.body);
+    const bid = await submitBid(req.user!.userId, req.body);
     sendCreated(res, bid, 'Bid submitted successfully');
   } catch (error: any) {
     sendError(res, error.message, error.statusCode || 500);
@@ -46,9 +46,9 @@ export function createBid(req: Request, res: Response): void {
 /**
  * POST /api/bids/:id/award
  */
-export function award(req: Request, res: Response): void {
+export async function award(req: Request, res: Response): Promise<void> {
   try {
-    const result = awardBid(req.params.id, req.user!.userId);
+    const result = await awardBid(req.params.id, req.user!.userId);
     sendSuccess(res, result, 'Bid awarded successfully! Winner has been notified.');
   } catch (error: any) {
     sendError(res, error.message, error.statusCode || 500);

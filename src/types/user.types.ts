@@ -79,6 +79,8 @@ export interface TrustCardData {
   memberSince: string;
   avatarUrl?: string;
   bio?: string;
+  workPhotosUrl?: string[];
+  workVideoUrl?: string;
 }
 
 export interface BidderProfile {
@@ -88,6 +90,7 @@ export interface BidderProfile {
   photoUrl?: string;
   aadhaarCardUrl?: string;
   selfieUrl?: string;
+  drivingLicenseUrl?: string;
   address?: {
     street: string;
     city: string;
@@ -122,6 +125,9 @@ export interface UserRecord {
     isBidder: boolean;
     isAdmin: boolean;
   };
+  isRequestor?: boolean;
+  isBidder?: boolean;
+  isAdmin?: boolean;
   bidderProfile?: BidderProfile;
   createdAt: string;
 }
