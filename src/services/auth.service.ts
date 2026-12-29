@@ -55,14 +55,15 @@ export async function registerUser(input: RegisterInput) {
 
   // Determine if user is a bidder or requestor (supports input.roles, top-level flags, or bidderProfile/category)
   const isBidder = Boolean(
-    input.roles?.isBidder || input.isBidder || input.bidderProfile || input.category
+    input.roles?.isBidder || input.isBidder
+    // || input.bidderProfile || input.category
   );
   const isRequestor = Boolean(
     input.roles?.isRequestor !== undefined
       ? input.roles.isRequestor
       : input.isRequestor !== undefined
-      ? input.isRequestor
-      : !isBidder
+        ? input.isRequestor
+        : !isBidder
   );
 
   // 1. Insert into users table
