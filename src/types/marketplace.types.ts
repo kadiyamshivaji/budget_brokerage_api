@@ -42,6 +42,21 @@ export interface ChatMessage {
   timestamp: string;
 }
 
+// export interface Bid {
+//   id: string;
+//   requestId: string;
+//   bidderId: string;
+//   bidderName: string;
+//   bidderPhone: string;
+//   category: string;
+//   quoteAmount: number;
+//   estimatedTime: string;
+//   proposalMessage: string;
+//   status: BidStatus;
+//   chatMessages: ChatMessage[];
+//   createdAt: string;
+// }
+
 export interface Bid {
   id: string;
   requestId: string;
@@ -52,9 +67,24 @@ export interface Bid {
   quoteAmount: number;
   estimatedTime: string;
   proposalMessage: string;
-  status: BidStatus;
-  chatMessages: ChatMessage[];
+  status: string;
+  chatMessages: any[];
   createdAt: string;
+
+  // Joined bidder information
+  bidder?: {
+    firstName: string;
+    lastName: string;
+    phoneNumber: string;
+    email?: string;
+    bidderProfile?: {
+      category?: string;
+      experienceYears?: number;
+      experienceDetails?: string;
+      bio?: string;
+      photoUrl?: string;
+    };
+  } | null;
 }
 
 export interface AppNotification {

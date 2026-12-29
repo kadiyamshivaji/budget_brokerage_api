@@ -96,8 +96,15 @@ export function mapBidRow(row: any): Bid {
     estimatedTime: row.estimated_time,
     proposalMessage: row.proposal_message,
     status: row.status,
-    chatMessages: typeof row.chat_messages === 'string' ? JSON.parse(row.chat_messages) : (row.chat_messages || []),
-    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+    chatMessages:
+      typeof row.chat_messages === 'string'
+        ? JSON.parse(row.chat_messages)
+        : (row.chat_messages || []),
+    createdAt: row.created_at
+      ? new Date(row.created_at).toISOString()
+      : new Date().toISOString(),
+
+    bidder: row.bidder || null,
   };
 }
 

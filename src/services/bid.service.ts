@@ -13,22 +13,66 @@ interface SubmitBidInput {
 /**
  * List bids with optional filters from PostgreSQL.
  */
-export async function listBids(filters?: { requestId?: string; bidderId?: string }) {
-  let sql = 'SELECT * FROM bids WHERE 1=1';
+// export async function listBids(filters?: { requestId?: string; bidderId?: string }) {
+//   let sql = 'SELECT * FROM bids WHERE 1=1';
+//   const params: any[] = [];
+
+//   if (filters?.requestId) {
+//     params.push(filters.requestId);
+//     sql += ` AND request_id = $${params.length}`;
+//   }
+//   if (filters?.bidderId) {
+//     params.push(filters.bidderId);
+//     sql += ` AND bidder_id = $${params.length}`;
+//   }
+
+//   sql += ' ORDER BY created_at DESC';
+
+//   const res = await query(sql, params);
+//   return res.rows.map(mapBidRow);
+// }
+
+export async function listBids(filters?: {
+  requestId?: string;
+  bidderId?: string;
+}) {
+  let sql = `
+    SELECT
+      b.*,
+      jsonb_build_object(
+        'firstName', u.first_name,
+        'lastName', u.last_name,
+        'phoneNumber', u.phone_number,
+        'email', u.email,
+        'bidderProfile', jsonb_build_object(
+          'category', u.bidder_profile->>'category',
+          'experienceYears', u.bidder_profile->>'experienceYears',
+          'experienceDetails', u.bidder_profile->>'experienceDetails',
+          'bio', u.bidder_profile->>'bio',
+          'photoUrl', u.bidder_profile->>'photoUrl'
+        )
+      ) AS bidder
+    FROM bids b
+    LEFT JOIN users u ON b.bidder_id = u.id
+    WHERE 1=1
+  `;
+
   const params: any[] = [];
 
   if (filters?.requestId) {
     params.push(filters.requestId);
-    sql += ` AND request_id = $${params.length}`;
+    sql += ` AND b.request_id = $${params.length}`;
   }
+
   if (filters?.bidderId) {
     params.push(filters.bidderId);
-    sql += ` AND bidder_id = $${params.length}`;
+    sql += ` AND b.bidder_id = $${params.length}`;
   }
 
-  sql += ' ORDER BY created_at DESC';
+  sql += ' ORDER BY b.created_at DESC';
 
   const res = await query(sql, params);
+
   return res.rows.map(mapBidRow);
 }
 
