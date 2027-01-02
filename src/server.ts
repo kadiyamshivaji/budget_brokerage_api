@@ -1,4 +1,4 @@
-import express from 'express';
+﻿import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { env } from './config/env';
@@ -65,7 +65,7 @@ async function startServer() {
     console.log('╠══════════════════════════════════════════════╣');
     console.log(`║  Port:    ${env.PORT}                             ║`);
     console.log(`║  URL:     http://localhost:${env.PORT}              ║`);
-    console.log('║  Store:   PostgreSQL Database                ║');
+    console.log('║  Store:   Supabase Database           ║');
     console.log('╠══════════════════════════════════════════════╣');
     console.log('║  Routes:                                    ║');
     console.log('║    POST   /api/auth/register                ║');

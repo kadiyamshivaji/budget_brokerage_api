@@ -93,3 +93,32 @@ CREATE INDEX IF NOT EXISTS idx_requests_requestor ON requests(requestor_id);
 CREATE INDEX IF NOT EXISTS idx_bids_request ON bids(request_id);
 CREATE INDEX IF NOT EXISTS idx_bids_bidder ON bids(bidder_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
+
+-- ────────────
+-- Supabase privileges (run this file in the Supabase SQL editor)
+-- The API connects with the publishable/anon key unless
+-- SUPABASE_SERVICE_ROLE_KEY is set, so the anon role needs
+-- explicit table privileges and permissive RLS policies.
+-- ────────────
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anon, authenticated, service_role;
+
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bidder_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bids ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+
+-- The API enforces its own JWT auth, so allow the anon role full access.
+-- (Tighten these if you later switch to Supabase Auth + per-user JWTs.)
+DROP POLICY IF EXISTS users_allow_all ON users;
+CREATE POLICY users_allow_all ON users FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS bidder_users_allow_all ON bidder_users;
+CREATE POLICY bidder_users_allow_all ON bidder_users FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS requests_allow_all ON requests;
+CREATE POLICY requests_allow_all ON requests FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS bids_allow_all ON bids;
+CREATE POLICY bids_allow_all ON bids FOR ALL USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS notifications_allow_all ON notifications;
+CREATE POLICY notifications_allow_all ON notifications FOR ALL USING (true) WITH CHECK (true);

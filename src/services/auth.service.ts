@@ -1,8 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
-import { query } from '../config/db';
-import { USER_SELECT_SQL, mapUserWithBidderRow } from '../data/store';
-import { UserRecord, BidderProfile } from '../types/user.types';
+import { supabase, raiseIfError } from '../config/db';
+import { USER_SELECT, mapUserWithBidderRow, attachBidderProfiles, saveBidderProfile } from '../data/store';
 import { signAccessToken, signRefreshToken, verifyRefreshToken, JwtPayload } from '../utils/jwt';
 import { buildTrustCardFromInput } from './trustScore.service';
 
@@ -40,12 +39,19 @@ interface RegisterInput {
 }
 
 /**
- * Register a new user in PostgreSQL (users table and bidder_users table).
+ * Register a new user in Supabase (users table and bidder_users table).
  */
 export async function registerUser(input: RegisterInput) {
   // Check if username already exists
-  const existingRes = await query('SELECT id FROM users WHERE username = $1 and phone_number=$2', [input.username, input.phoneNumber]);
-  if (existingRes.rows.length > 0) {
+  const { data: existing, error: existingErr } = await supabase
+    .from('users')
+    .select('id')
+    .eq('username', input.username)
+    .eq('phone_number', input.phoneNumber)
+    .limit(1);
+  raiseIfError(existingErr);
+
+  if (existing && existing.length > 0) {
     throw { statusCode: 409, message: 'Username already exists' };
   }
 
@@ -67,24 +73,21 @@ export async function registerUser(input: RegisterInput) {
   );
 
   // 1. Insert into users table
-  await query(
-    `INSERT INTO users (id, username, password, first_name, last_name, phone_number, email, status, is_requestor, is_bidder, is_admin, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [
-      userId,
-      input.username,
-      hashedPassword,
-      input.firstName,
-      input.lastName,
-      input.phoneNumber,
-      input.email || null,
-      'pending',
-      isRequestor,
-      isBidder,
-      false,
-      createdAt,
-    ]
-  );
+  const { error: userInsertErr } = await supabase.from('users').insert({
+    id: userId,
+    username: input.username,
+    password: hashedPassword,
+    first_name: input.firstName,
+    last_name: input.lastName,
+    phone_number: input.phoneNumber,
+    email: input.email || null,
+    status: 'pending',
+    is_requestor: isRequestor,
+    is_bidder: isBidder,
+    is_admin: false,
+    created_at: createdAt,
+  });
+  raiseIfError(userInsertErr, 'Failed to create user');
 
   // 2. If user is a bidder, insert profile into bidder_users table
   if (isBidder) {
@@ -105,7 +108,7 @@ export async function registerUser(input: RegisterInput) {
     const drivingLicenseNumber = bp.drivingLicenseNumber || (input as any).drivingLicenseNumber || null;
     const aadhaarCardUrl = bp.aadhaarCardUrl || (input as any).aadhaarCardUrl || null;
     const selfieUrl = bp.selfieUrl || (input as any).selfieUrl || null;
-    const drivingLicenseUrl = bp.drivingLicenseUrl || (input as any).drivingLicenseUrl || (bp as any).drivingLicenseUrl || null;
+    const drivingLicenseUrl = bp.drivingLicenseUrl || (input as any).drivingLicenseUrl || null;
     const workPhotosUrl = bp.workPhotosUrl || (input as any).workPhotosUrl || [];
     const workVideoUrl = bp.workVideoUrl || (input as any).workVideoUrl || null;
     const clientReference = bp.clientReference || (input as any).clientReference || null;
@@ -135,43 +138,49 @@ export async function registerUser(input: RegisterInput) {
       }
     );
 
-    try {
-      await query(
-        `INSERT INTO bidder_users (
-          user_id, category, aadhaar_number, driving_license_number, photo_url, aadhaar_card_url, selfie_url, driving_license_url,
-          address_street, address_city, address_state, address_pincode,
-          experience_years, experience_details, bio, work_photos_url, work_video_url, trust_card
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-        [
-          userId,
-          category,
-          aadhaarNumber,
-          drivingLicenseNumber,
-          photoUrl,
-          aadhaarCardUrl,
-          selfieUrl,
-          drivingLicenseUrl,
-          addressStreet,
-          addressCity,
-          addressState,
-          addressPincode,
-          experienceYears,
-          experienceDetails,
-          bio,
-          workPhotosUrl,
-          workVideoUrl,
-          JSON.stringify(trustCard),
-        ]
-      );
-    } catch (err: any) {
-      console.error('Error inserting into bidder_users table:', err);
-      throw { statusCode: 500, message: `Failed to save bidder profile: ${err.message}` };
-    }
+    await saveBidderProfile(
+      userId,
+      {
+        category,
+        aadhaar_number: aadhaarNumber,
+        driving_license_number: drivingLicenseNumber,
+        photo_url: photoUrl,
+        aadhaar_card_url: aadhaarCardUrl,
+        selfie_url: selfieUrl,
+        driving_license_url: drivingLicenseUrl,
+        address_street: addressStreet,
+        address_city: addressCity,
+        address_state: addressState,
+        address_pincode: addressPincode,
+        experience_years: experienceYears,
+        experience_details: experienceDetails,
+        bio,
+        work_photos_url: workPhotosUrl,
+        work_video_url: workVideoUrl,
+        trust_card: trustCard,
+      },
+      {
+        category,
+        aadhaarNumber: aadhaarNumber || undefined,
+        drivingLicenseNumber: drivingLicenseNumber || undefined,
+        photoUrl: photoUrl || undefined,
+        aadhaarCardUrl: aadhaarCardUrl || undefined,
+        selfieUrl: selfieUrl || undefined,
+        drivingLicenseUrl: drivingLicenseUrl || undefined,
+        address: { street: addressStreet || '', city: addressCity || '', state: addressState || '', pincode: addressPincode || '' },
+        experienceYears: experienceYears ?? undefined,
+        experienceDetails: experienceDetails || undefined,
+        bio: bio || undefined,
+        workPhotosUrl,
+        workVideoUrl: workVideoUrl || undefined,
+        trustCard,
+      },
+      'insert'
+    );
   }
 
   // Fetch created user with joined bidder_users profile
-  const userRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  const newUser = mapUserWithBidderRow(userRes.rows[0]);
+  const newUser = await fetchUserRowOrFail(userId);
 
   // Generate tokens
   const tokenPayload: JwtPayload = {
@@ -195,22 +204,45 @@ export async function registerUser(input: RegisterInput) {
   };
 }
 
+/** Fetch one user with its bidder_users profile, mapped to UserRecord. */
+async function fetchUserRowOrFail(userId: string) {
+  const { data, error } = await supabase
+    .from('users')
+    .select(USER_SELECT)
+    .eq('id', userId)
+    .limit(1);
+  raiseIfError(error);
+
+  if (!data || data.length === 0) {
+    throw { statusCode: 404, message: 'User not found' };
+  }
+  const [row] = await attachBidderProfiles(data);
+  return mapUserWithBidderRow(row);
+}
+
 /**
- * Login with username and password against PostgreSQL users & bidder_users.
+ * Login with username and password against Supabase users & bidder_users.
  */
 export async function loginUser(username: string, password: string) {
-  const res = await query(`${USER_SELECT_SQL} WHERE u.username = $1`, [username]);
-  if (res.rows.length === 0) {
+  const { data, error } = await supabase
+    .from('users')
+    .select(USER_SELECT)
+    .eq('username', username)
+    .limit(1);
+  raiseIfError(error);
+
+  if (!data || data.length === 0) {
     throw { statusCode: 401, message: 'Invalid username or password' };
   }
 
-  const userRow = res.rows[0];
+  const userRow = data[0];
   const isValid = bcrypt.compareSync(password, userRow.password);
   if (!isValid) {
     throw { statusCode: 401, message: 'Invalid username or password' };
   }
 
-  const user = mapUserWithBidderRow(userRow);
+  const [enrichedRow] = await attachBidderProfiles(data);
+  const user = mapUserWithBidderRow(enrichedRow);
 
   const tokenPayload: JwtPayload = {
     userId: user.id,
@@ -233,23 +265,29 @@ export async function loginUser(username: string, password: string) {
 }
 
 /**
- * Refresh access token using a valid refresh token against PostgreSQL.
+ * Refresh access token using a valid refresh token against Supabase.
  */
 export async function refreshAccessToken(refreshToken: string) {
   const decoded = verifyRefreshToken(refreshToken);
 
-  const res = await query('SELECT id, username, is_requestor, is_bidder, is_admin FROM users WHERE id = $1', [decoded.userId]);
-  if (res.rows.length === 0) {
+  const { data, error } = await supabase
+    .from('users')
+    .select('id, username, is_requestor, is_bidder, is_admin')
+    .eq('id', decoded.userId)
+    .limit(1);
+  raiseIfError(error);
+
+  if (!data || data.length === 0) {
     throw { statusCode: 401, message: 'User no longer exists' };
   }
 
-  const userRow = res.rows[0];
+  const userRow = data[0];
   const tokenPayload: JwtPayload = {
     userId: userRow.id,
     username: userRow.username,
-    isRequestor: userRow.is_requestor,
-    isBidder: userRow.is_bidder,
-    isAdmin: userRow.is_admin,
+    isRequestor: mapBool(userRow.is_requestor),
+    isBidder: mapBool(userRow.is_bidder),
+    isAdmin: mapBool(userRow.is_admin),
   };
 
   const accessToken = signAccessToken(tokenPayload);
@@ -258,15 +296,20 @@ export async function refreshAccessToken(refreshToken: string) {
 }
 
 /**
- * Get user profile by ID from PostgreSQL (strips password).
+ * Get user profile by ID from Supabase (strips password).
  */
 export async function getUserProfile(userId: string) {
-  const res = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  if (res.rows.length === 0) {
-    throw { statusCode: 404, message: 'User not found' };
-  }
-
-  const user = mapUserWithBidderRow(res.rows[0]);
+  const user = await fetchUserRowOrFail(userId);
   const { password, ...userWithoutPassword } = user;
   return userWithoutPassword;
+}
+
+function mapBool(value: any): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    return v === 't' || v === 'true' || v === '1' || v === 'yes';
+  }
+  return Boolean(value);
 }

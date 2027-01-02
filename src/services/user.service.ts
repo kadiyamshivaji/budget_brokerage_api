@@ -1,66 +1,84 @@
-import { query } from '../config/db';
-import { USER_SELECT_SQL, mapUserWithBidderRow } from '../data/store';
+import { supabase, raiseIfError } from '../config/db';
+import { USER_SELECT, mapUserWithBidderRow, attachBidderProfiles, saveBidderProfile } from '../data/store';
 import { UserStatus } from '../types/user.types';
 
+/** Fetch all users joined with their bidder profile (raw rows). */
+async function fetchAllUserRows() {
+  const { data, error } = await supabase
+    .from('users')
+    .select(USER_SELECT)
+    .order('created_at', { ascending: false });
+  raiseIfError(error);
+  return attachBidderProfiles(data || []);
+}
+
+/** Fetch a single joined user row by id. */
+async function fetchUserRow(userId: string) {
+  const { data, error } = await supabase
+    .from('users')
+    .select(USER_SELECT)
+    .eq('id', userId)
+    .limit(1);
+  raiseIfError(error);
+  if (!data || data.length === 0) {
+    throw { statusCode: 404, message: 'User not found' };
+  }
+  const [row] = await attachBidderProfiles(data);
+  return row;
+}
+
 /**
- * List all users with optional filters from PostgreSQL (joining users and bidder_users).
+ * List all users with optional filters from Supabase (joining users and bidder_users).
  */
 export async function listUsers(filters?: { status?: string; role?: string }) {
-  let sql = USER_SELECT_SQL + ' WHERE 1=1';
-  const params: any[] = [];
+  const rows = await fetchAllUserRows();
 
-  if (filters?.status) {
-    params.push(filters.status);
-    sql += ` AND u.status = $${params.length}`;
-  }
-
-  if (filters?.role === 'bidder') {
-    sql += ' AND u.is_bidder = TRUE';
-  } else if (filters?.role === 'requestor') {
-    sql += ' AND u.is_requestor = TRUE';
-  } else if (filters?.role === 'admin') {
-    sql += ' AND u.is_admin = TRUE';
-  }
-
-  sql += ' ORDER BY u.created_at DESC';
-
-  const res = await query(sql, params);
-  return res.rows.map((row) => {
+  let users = rows.map((row) => {
     const user = mapUserWithBidderRow(row);
     const { password, ...rest } = user;
     return rest;
   });
+
+  if (filters?.status) {
+    users = users.filter((u) => u.status === filters.status);
+  }
+
+  if (filters?.role === 'bidder') {
+    users = users.filter((u) => Boolean(u.isBidder));
+  } else if (filters?.role === 'requestor') {
+    users = users.filter((u) => Boolean(u.isRequestor));
+  } else if (filters?.role === 'admin') {
+    users = users.filter((u) => Boolean(u.isAdmin));
+  }
+
+  return users;
 }
 
 /**
- * Get a single user by ID from PostgreSQL (joining users and bidder_users).
+ * Get a single user by ID from Supabase (joining users and bidder_users).
  */
 export async function getUserById(userId: string) {
-  const res = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  if (res.rows.length === 0) {
-    throw { statusCode: 404, message: 'User not found' };
-  }
-
-  const user = mapUserWithBidderRow(res.rows[0]);
+  const row = await fetchUserRow(userId);
+  const user = mapUserWithBidderRow(row);
   const { password, ...rest } = user;
   return rest;
 }
 
 /**
- * Update user status in PostgreSQL users and bidder_users tables (admin approve/reject with note).
+ * Update user status in Supabase users and bidder_users tables (admin approve/reject with note).
  */
 export async function updateUserStatus(userId: string, newStatus: UserStatus, adminNote: string) {
-  const res = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  if (res.rows.length === 0) {
-    throw { statusCode: 404, message: 'User not found' };
-  }
-
-  const user = mapUserWithBidderRow(res.rows[0]);
+  const row = await fetchUserRow(userId);
+  const user = mapUserWithBidderRow(row);
   user.status = newStatus;
   user.adminNote = adminNote;
 
   // 1. Update users table
-  await query('UPDATE users SET status = $1, admin_note = $2 WHERE id = $3', [newStatus, adminNote, userId]);
+  const { error: userUpdateErr } = await supabase
+    .from('users')
+    .update({ status: newStatus, admin_note: adminNote })
+    .eq('id', userId);
+  raiseIfError(userUpdateErr, 'Failed to update user status');
 
   // 2. If user is a bidder, update trust card in bidder_users table
   if (user.bidderProfile?.trustCard) {
@@ -74,29 +92,27 @@ export async function updateUserStatus(userId: string, newStatus: UserStatus, ad
       workRecordsVerified: isApproved,
     };
 
-    await query('UPDATE bidder_users SET trust_card = $1 WHERE user_id = $2', [
-      JSON.stringify(user.bidderProfile.trustCard),
+    await saveBidderProfile(
       userId,
-    ]);
+      { trust_card: user.bidderProfile.trustCard },
+      { ...user.bidderProfile, trustCard: user.bidderProfile.trustCard },
+      'update'
+    );
   }
 
   // Fetch updated user with joined profile
-  const updatedRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  const updatedUser = mapUserWithBidderRow(updatedRes.rows[0]);
+  const updatedRow = await fetchUserRow(userId);
+  const updatedUser = mapUserWithBidderRow(updatedRow);
   const { password, ...rest } = updatedUser;
   return rest;
 }
 
 /**
- * Update profile details, photos, and videos for a user in PostgreSQL.
+ * Update profile details, photos, and videos for a user in Supabase.
  */
 export async function updateUserProfile(userId: string, input: any) {
-  const res = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  if (res.rows.length === 0) {
-    throw { statusCode: 404, message: 'User not found' };
-  }
-
-  const currentUser = mapUserWithBidderRow(res.rows[0]);
+  const row = await fetchUserRow(userId);
+  const currentUser = mapUserWithBidderRow(row);
 
   // 1. Update basic user info if provided
   const firstName = input.firstName || currentUser.firstName;
@@ -104,10 +120,16 @@ export async function updateUserProfile(userId: string, input: any) {
   const phoneNumber = input.phoneNumber || currentUser.phoneNumber;
   const email = input.email !== undefined ? input.email : currentUser.email;
 
-  await query(
-    'UPDATE users SET first_name = $1, last_name = $2, phone_number = $3, email = $4 WHERE id = $5',
-    [firstName, lastName, phoneNumber, email || null, userId]
-  );
+  const { error: basicErr } = await supabase
+    .from('users')
+    .update({
+      first_name: firstName,
+      last_name: lastName,
+      phone_number: phoneNumber,
+      email: email || null,
+    })
+    .eq('id', userId);
+  raiseIfError(basicErr, 'Failed to update user profile');
 
   // 2. If user is a bidder, update bidder profile including photos, videos, and documents
   if (currentUser.isBidder || input.bidderProfile || input.isBidder) {
@@ -118,33 +140,72 @@ export async function updateUserProfile(userId: string, input: any) {
     const selfieUrl = bp.selfieUrl || input.selfieUrl || currentUser.bidderProfile?.selfieUrl || null;
     const drivingLicenseUrl = bp.drivingLicenseUrl || input.drivingLicenseUrl || currentUser.bidderProfile?.drivingLicenseUrl || null;
     const bio = bp.bio || input.bio || currentUser.bidderProfile?.bio || null;
-    const experienceYears = bp.experienceYears !== undefined ? bp.experienceYears : (input.experienceYears !== undefined ? input.experienceYears : currentUser.bidderProfile?.experienceYears || null);
+    const experienceYears =
+      bp.experienceYears !== undefined
+        ? bp.experienceYears
+        : input.experienceYears !== undefined
+          ? input.experienceYears
+          : currentUser.bidderProfile?.experienceYears || null;
     const experienceDetails = bp.experienceDetails || input.experienceDetails || currentUser.bidderProfile?.experienceDetails || null;
     const workPhotosUrl = bp.workPhotosUrl || input.workPhotosUrl || currentUser.bidderProfile?.workPhotosUrl || [];
     const workVideoUrl = bp.workVideoUrl || input.workVideoUrl || currentUser.bidderProfile?.workVideoUrl || null;
 
+    const updates = {
+      category,
+      photo_url: photoUrl,
+      aadhaar_card_url: aadhaarCardUrl,
+      selfie_url: selfieUrl,
+      driving_license_url: drivingLicenseUrl,
+      bio,
+      experience_years: experienceYears,
+      experience_details: experienceDetails,
+      work_photos_url: workPhotosUrl,
+      work_video_url: workVideoUrl,
+    };
+
     // Check if row in bidder_users exists
-    const bidderRes = await query('SELECT user_id FROM bidder_users WHERE user_id = $1', [userId]);
-    if (bidderRes.rows.length === 0) {
-      await query(
-        `INSERT INTO bidder_users (user_id, category, photo_url, aadhaar_card_url, selfie_url, driving_license_url, bio, experience_years, experience_details, work_photos_url, work_video_url)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [userId, category, photoUrl, aadhaarCardUrl, selfieUrl, drivingLicenseUrl, bio, experienceYears, experienceDetails, workPhotosUrl, workVideoUrl]
-      );
+    const { data: bidderRow, error: bidderCheckErr } = await supabase
+      .from('bidder_users')
+      .select('user_id')
+      .eq('user_id', userId)
+      .limit(1);
+
+    // If bidder_users is unavailable, fall back to users.bidder_profile
+    if (bidderCheckErr && ['42501', '42P01', 'PGRST205', 'PGRST200'].includes(bidderCheckErr.code || '')) {
+      await saveBidderProfile(userId, updates, {
+        ...(currentUser.bidderProfile || {}),
+        category,
+        photoUrl: photoUrl || undefined,
+        aadhaarCardUrl: aadhaarCardUrl || undefined,
+        selfieUrl: selfieUrl || undefined,
+        drivingLicenseUrl: drivingLicenseUrl || undefined,
+        bio: bio || undefined,
+        experienceYears: experienceYears ?? undefined,
+        experienceDetails: experienceDetails || undefined,
+        workPhotosUrl,
+        workVideoUrl: workVideoUrl || undefined,
+      });
     } else {
-      await query(
-        `UPDATE bidder_users
-         SET category = $1, photo_url = $2, aadhaar_card_url = $3, selfie_url = $4, driving_license_url = $5, bio = $6, experience_years = $7, experience_details = $8, work_photos_url = $9, work_video_url = $10
-         WHERE user_id = $11`,
-        [category, photoUrl, aadhaarCardUrl, selfieUrl, drivingLicenseUrl, bio, experienceYears, experienceDetails, workPhotosUrl, workVideoUrl, userId]
-      );
-    }
+      raiseIfError(bidderCheckErr);
+
+      if (!bidderRow || bidderRow.length === 0) {
+        const { error: insertErr } = await supabase.from('bidder_users').insert({
+          user_id: userId,
+          ...updates,
+        });
+        raiseIfError(insertErr, 'Failed to create bidder profile');
+      } else {
+        const { error: updateErr } = await supabase
+          .from('bidder_users')
+          .update(updates)
+          .eq('user_id', userId);
+        raiseIfError(updateErr, 'Failed to update bidder profile');
+      }
   }
 
   // Return updated user record
-  const updatedRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [userId]);
-  const updatedUser = mapUserWithBidderRow(updatedRes.rows[0]);
+  const updatedRow = await fetchUserRow(userId);
+  const updatedUser = mapUserWithBidderRow(updatedRow);
   const { password, ...rest } = updatedUser;
   return rest;
-}
-
+}}

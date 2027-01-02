@@ -1,22 +1,62 @@
-import { Pool } from 'pg';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { env } from './env';
 
-export const pool = new Pool({
-  host: env.DB_HOST,
-  port: env.DB_PORT,
-  user: env.DB_USER,
-  password: env.DB_PASSWORD,
-  database: env.DB_NAME,
+const supabaseUrl = env.SUPABASE_URL;
+const supabaseKey = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_KEY;
+
+if (!supabaseUrl || !supabaseKey) {
+  console.error('❌ Missing SUPABASE_URL or SUPABASE_KEY in .env');
+}
+
+export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseKey, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+  },
 });
 
-pool.on('error', (err) => {
-  console.error('Unexpected error on idle PostgreSQL client', err);
-});
+/**
+ * Map Postgres / PostgREST error codes to HTTP status codes used by the API.
+ */
+function mapDbErrorStatus(code?: string): number {
+  switch (code) {
+    case '23505': // unique_violation
+      return 409;
+    case '23503': // foreign_key_violation
+      return 400;
+    case '23502': // not_null_violation
+      return 400;
+    case '22P02': // invalid_text_representation
+      return 400;
+    case 'PGRST116': // .single() found no rows
+      return 404;
+    case 'PGRST205': // table not found in schema cache
+    case '42P01': // undefined_table
+      return 500;
+    case '42501': // insufficient_privilege
+      return 403;
+    default:
+      return 500;
+  }
+}
 
-export async function query<T = any>(text: string, params?: any[]) {
-  const start = Date.now();
-  const res = await pool.query(text, params);
-  const duration = Date.now() - start;
-  // console.log('executed query', { text, duration, rows: res.rowCount });
-  return res;
+/**
+ * Throw the API's standard `{ statusCode, message }` error object when a
+ * Supabase query returned an error.
+ */
+export function raiseIfError(
+  error: { code?: string; message?: string; details?: string } | null,
+  fallbackMessage = 'Database error'
+): void {
+  if (!error) return;
+
+  const statusCode = mapDbErrorStatus(error.code);
+  const message =
+    error.code === '42501'
+      ? `Supabase permission denied: ${error.message}. Check the GRANT / RLS policies for the table (see src/data/schema.sql).`
+      : error.code === 'PGRST205'
+        ? `Supabase table not found: ${error.message}. Run src/data/schema.sql in the Supabase SQL editor.`
+        : error.message || fallbackMessage;
+
+  throw { statusCode, message };
 }

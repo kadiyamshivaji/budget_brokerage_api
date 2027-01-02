@@ -1,22 +1,23 @@
-import { pool } from './config/db';
+import { supabase } from './config/db';
 
+/**
+ * Check (via Supabase) which tables are reachable and print their columns.
+ */
 async function checkBidderTable() {
   try {
-    const tableRes = await pool.query(
-      "SELECT table_name FROM information_schema.tables WHERE table_name = 'bidder_users'"
-    );
-    console.log('Table bidder_users exists:', tableRes.rows.length > 0);
+    const tables = ['users', 'bidder_users', 'requests', 'bids', 'notifications'];
 
-    if (tableRes.rows.length > 0) {
-      const colRes = await pool.query(
-        "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'bidder_users'"
-      );
-      console.log('Columns in bidder_users table:', colRes.rows);
+    for (const table of tables) {
+      const { data, error } = await supabase.from(table).select('*').limit(1);
+      if (error) {
+        console.log(`${table}: ERROR ${error.code || ''} ${error.message}`);
+      } else {
+        const cols = data && data.length > 0 ? Object.keys(data[0]).join(', ') : '(empty table)';
+        console.log(`${table}: OK — columns: ${cols}`);
+      }
     }
   } catch (err) {
-    console.error('Error checking table:', err);
-  } finally {
-    await pool.end();
+    console.error('Error checking Supabase tables:', err);
   }
 }
 

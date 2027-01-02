@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { query } from '../config/db';
-import { mapRequestRow, mapBidRow, USER_SELECT_SQL, mapUserWithBidderRow } from '../data/store';
+import { supabase, raiseIfError } from '../config/db';
+import { mapRequestRow, mapBidRow, USER_SELECT, mapUserWithBidderRow, attachBidderProfiles } from '../data/store';
 import { JobRequest } from '../types/marketplace.types';
 
 interface CreateRequestInput {
@@ -19,62 +19,74 @@ interface CreateRequestInput {
 }
 
 /**
- * List all job requests with optional filters from PostgreSQL.
+ * List all job requests with optional filters from Supabase.
  */
 export async function listRequests(filters?: { category?: string; status?: string; pincode?: string; requestorId?: string }) {
-  let sql = 'SELECT * FROM requests WHERE 1=1';
-  const params: any[] = [];
+  let query = supabase.from('requests').select('*');
 
   if (filters?.category) {
-    params.push(filters.category.toLowerCase());
-    sql += ` AND LOWER(category) = $${params.length}`;
+    query = query.ilike('category', filters.category);
   }
   if (filters?.status) {
-    params.push(filters.status);
-    sql += ` AND status = $${params.length}`;
+    query = query.eq('status', filters.status);
   }
   if (filters?.pincode) {
-    params.push(filters.pincode);
-    sql += ` AND location->>'pincode' = $${params.length}`;
+    query = query.eq('location->>pincode', filters.pincode);
   }
   if (filters?.requestorId) {
-    params.push(filters.requestorId);
-    sql += ` AND requestor_id = $${params.length}`;
+    query = query.eq('requestor_id', filters.requestorId);
   }
 
-  sql += ' ORDER BY created_at DESC';
-
-  const res = await query(sql, params);
-  return res.rows.map(mapRequestRow);
+  const { data, error } = await query.order('created_at', { ascending: false });
+  raiseIfError(error);
+  return (data || []).map(mapRequestRow);
 }
 
 /**
- * Get a single request by ID from PostgreSQL, including its bids.
+ * Get a single request by ID from Supabase, including its bids.
  */
 export async function getRequestById(requestId: string) {
-  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [requestId]);
-  if (reqRes.rows.length === 0) {
+  const { data: reqData, error: reqErr } = await supabase
+    .from('requests')
+    .select('*')
+    .eq('id', requestId)
+    .limit(1);
+  raiseIfError(reqErr);
+
+  if (!reqData || reqData.length === 0) {
     throw { statusCode: 404, message: 'Request not found' };
   }
 
-  const request = mapRequestRow(reqRes.rows[0]);
+  const request = mapRequestRow(reqData[0]);
 
-  const bidsRes = await query('SELECT * FROM bids WHERE request_id = $1 ORDER BY created_at DESC', [requestId]);
-  const bids = bidsRes.rows.map(mapBidRow);
+  const { data: bidData, error: bidErr } = await supabase
+    .from('bids')
+    .select('*')
+    .eq('request_id', requestId)
+    .order('created_at', { ascending: false });
+  raiseIfError(bidErr);
+
+  const bids = (bidData || []).map(mapBidRow);
 
   return { ...request, bids };
 }
 
 /**
- * Create a new job request in PostgreSQL.
+ * Create a new job request in Supabase.
  */
 export async function createRequest(requestorId: string, input: CreateRequestInput): Promise<JobRequest> {
-  const userRes = await query(`${USER_SELECT_SQL} WHERE u.id = $1`, [requestorId]);
-  if (userRes.rows.length === 0) {
+  const { data: userData, error: userErr } = await supabase
+    .from('users')
+    .select(USER_SELECT)
+    .eq('id', requestorId)
+    .limit(1);
+  raiseIfError(userErr);
+
+  if (!userData || userData.length === 0) {
     throw { statusCode: 404, message: 'Requestor not found' };
   }
 
-  const requestor = mapUserWithBidderRow(userRes.rows[0]);
+  const requestor = mapUserWithBidderRow((await attachBidderProfiles(userData))[0]);
   const requestId = `req-${uuidv4().slice(0, 8)}`;
   const media = {
     textDescription: input.textDescription,
@@ -91,38 +103,47 @@ export async function createRequest(requestorId: string, input: CreateRequestInp
   };
   const createdAt = new Date().toISOString();
 
-  const insertRes = await query(
-    `INSERT INTO requests (id, requestor_id, requestor_name, requestor_phone, category, title, media, budget_inr, location, status, created_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-     RETURNING *`,
-    [
-      requestId,
-      requestorId,
-      `${requestor.firstName} ${requestor.lastName}`,
-      requestor.phoneNumber,
-      input.category,
-      input.title,
-      JSON.stringify(media),
-      input.budgetINR,
-      JSON.stringify(location),
-      'open',
-      createdAt,
-    ]
-  );
+  const { data: insertData, error: insertErr } = await supabase
+    .from('requests')
+    .insert({
+      id: requestId,
+      requestor_id: requestorId,
+      requestor_name: `${requestor.firstName} ${requestor.lastName}`,
+      requestor_phone: requestor.phoneNumber,
+      category: input.category,
+      title: input.title,
+      media,
+      budget_inr: input.budgetINR,
+      location,
+      status: 'open',
+      created_at: createdAt,
+    })
+    .select('*');
+  raiseIfError(insertErr, 'Failed to create request');
 
-  return mapRequestRow(insertRes.rows[0]);
+  if (!insertData || insertData.length === 0) {
+    throw { statusCode: 500, message: 'Failed to create request' };
+  }
+
+  return mapRequestRow(insertData[0]);
 }
 
 /**
- * Update a job request in PostgreSQL (only by owner).
+ * Update a job request in Supabase (only by owner).
  */
 export async function updateRequest(requestId: string, requestorId: string, updates: Partial<CreateRequestInput> & { status?: string }) {
-  const reqRes = await query('SELECT * FROM requests WHERE id = $1', [requestId]);
-  if (reqRes.rows.length === 0) {
+  const { data: reqData, error: reqErr } = await supabase
+    .from('requests')
+    .select('*')
+    .eq('id', requestId)
+    .limit(1);
+  raiseIfError(reqErr);
+
+  if (!reqData || reqData.length === 0) {
     throw { statusCode: 404, message: 'Request not found' };
   }
 
-  const request = mapRequestRow(reqRes.rows[0]);
+  const request = mapRequestRow(reqData[0]);
   if (request.requestorId !== requestorId) {
     throw { statusCode: 403, message: 'You can only update your own requests' };
   }
@@ -138,20 +159,22 @@ export async function updateRequest(requestId: string, requestorId: string, upda
   if (updates.pincode) request.location.pincode = updates.pincode;
   if (updates.status) request.status = updates.status as any;
 
-  const updateRes = await query(
-    `UPDATE requests
-     SET title = $1, media = $2, budget_inr = $3, location = $4, status = $5
-     WHERE id = $6
-     RETURNING *`,
-    [
-      request.title,
-      JSON.stringify(request.media),
-      request.budgetINR,
-      JSON.stringify(request.location),
-      request.status,
-      requestId,
-    ]
-  );
+  const { data: updateData, error: updateErr } = await supabase
+    .from('requests')
+    .update({
+      title: request.title,
+      media: request.media,
+      budget_inr: request.budgetINR,
+      location: request.location,
+      status: request.status,
+    })
+    .eq('id', requestId)
+    .select('*');
+  raiseIfError(updateErr, 'Failed to update request');
 
-  return mapRequestRow(updateRes.rows[0]);
+  if (!updateData || updateData.length === 0) {
+    throw { statusCode: 404, message: 'Request not found' };
+  }
+
+  return mapRequestRow(updateData[0]);
 }
